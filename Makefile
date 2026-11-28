@@ -9,7 +9,7 @@ SRCS = src/main.cpp \
        src/core/SystemConfig.cpp \
        src/ui/Console.cpp
 
-TARGET = process-scheduler
+TARGET = multitasking-os
 
 all: $(TARGET)
 

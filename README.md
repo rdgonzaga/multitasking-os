@@ -1,4 +1,4 @@
-# CSOPESY MO1: Process Scheduler
+# CSOPESY MO2: Multitasking OS
 
 A multi-core CPU scheduler emulator with a command-line shell. It generates
 processes with small instruction programs and runs them on 1 to 128 simulated
@@ -17,13 +17,13 @@ cores using FCFS or Round Robin, while you attach to processes and watch them ru
 
 ## Running
 
-**Visual Studio 2022:** open `ProcessScheduler.sln`, pick Release / x64, press Run.
+**Visual Studio 2022:** open `MultitaskingOS.sln`, pick Release / x64, press Run.
 
 **Developer prompt:**
 
 ```
-msbuild ProcessScheduler.sln /p:Configuration=Release /p:Platform=x64
-build\Release\process-scheduler.exe
+msbuild MultitaskingOS.sln /p:Configuration=Release /p:Platform=x64
+build\Release\multitasking-os.exe
 ```
 
 The build copies `config.txt` next to the exe, and the program reads it from the

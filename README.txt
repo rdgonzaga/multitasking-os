@@ -1,4 +1,4 @@
-CSOPESY MO1 - Process Scheduler
+CSOPESY MO2 - Multitasking OS
 Group 6, S01
 
 Members
@@ -11,12 +11,12 @@ Entry point
   src/main.cpp (main)
 
 Building
-  Open ProcessScheduler.sln in Visual Studio 2022, pick Release / x64, and build.
+  Open MultitaskingOS.sln in Visual Studio 2022, pick Release / x64, and build.
   Or from a developer prompt:
-    msbuild ProcessScheduler.sln /p:Configuration=Release /p:Platform=x64
+    msbuild MultitaskingOS.sln /p:Configuration=Release /p:Platform=x64
 
 Running
-  build\Release\process-scheduler.exe
+  build\Release\multitasking-os.exe
 
   The build copies config.txt next to the exe, and the program reads config.txt
   from the folder it's run in. Edit build\Release\config.txt to change the
