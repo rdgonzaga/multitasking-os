@@ -24,14 +24,21 @@ Running
 
 Commands
   initialize             read config.txt and start the CPU cores
-  screen -s <name>       create a process and attach to its screen
-  screen -r <name>       reattach to a running process
+  screen -s <name> <mem> create a process with <mem> bytes and attach to it
+                         (<mem>: power of 2 from 64 to 65536)
+  screen -c <name> <mem> "<instructions>"
+                         same, with 1 to 50 ;-separated instructions:
+                         DECLARE v n, ADD t a b, SUBTRACT t a b, SLEEP n,
+                         READ v 0xADDR, WRITE 0xADDR v, PRINT("text" + v)
+  screen -r <name>       reattach to a running process, or say why it shut down
   screen -ls             CPU utilization, running and finished processes
                          (screen-ls works too)
   scheduler-start        generate a process every batch-process-freq scheduler ticks
                          (scheduler-test works too)
   scheduler-stop         stop generating processes
   report-util            save the screen -ls output to csopesy-log.txt
+  process-smi            CPU and memory use, memory held by each running process
+  vmstat                 memory, CPU ticks, pages paged in / out
   exit                   quit
 
   Inside a process screen:
@@ -50,3 +57,11 @@ config.txt
   x-counter            optional, 0 by default. 1 gives every process x = 0 and
                        alternating PRINT("Value from: " + x) and ADD(x, x, 1-10).
                        Set it to 1 only for test case 5.
+  max-overall-mem      physical memory in bytes
+  mem-per-frame        frame (and page) size in bytes
+  min-mem-per-proc /   memory range for generated processes
+  max-mem-per-proc
+                       All memory values are powers of 2 from 64 to 65536.
+
+  The backing store is written to csopesy-backing-store.txt as pages get
+  swapped out.
