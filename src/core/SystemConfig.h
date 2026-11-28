@@ -12,8 +12,8 @@ struct SystemConfig {
     uint64_t maxIns = 0;
     uint64_t delaysPerExec = 0;
     bool xCounter = false;
-    uint64_t maxOverallMem = 0;   // total memory, bytes
-    uint64_t memPerFrame = 0;     
+    uint64_t maxOverallMem = 0;
+    uint64_t memPerFrame = 0;
     uint64_t minMemPerProc = 0;
     uint64_t maxMemPerProc = 0;
 };
