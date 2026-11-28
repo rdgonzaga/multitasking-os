@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <fstream>
 #include <iomanip>
 #include <sstream>
 
@@ -17,6 +18,12 @@
 #pragma comment(lib, "winmm.lib")
 #endif
 
+namespace {
+
+const char* BACKING_STORE_FILE = "csopesy-backing-store.txt";
+
+}
+
 Scheduler::~Scheduler() {
     stop();
 }
@@ -27,6 +34,9 @@ void Scheduler::start(const SystemConfig& config) {
     quit_ = false;
     quitting_ = false;
     sync_.emplace(static_cast<std::ptrdiff_t>(config.numCpu + 1));
+    memory_.configure(config.maxOverallMem, config.memPerFrame);
+    memory_.takeDirty();
+    std::ofstream(BACKING_STORE_FILE, std::ios::trunc);
 
     // Windows rounds sleep_for up to ~15.6 ms by default, which would stretch a 10 ms tick
 #if defined(_WIN32)
@@ -48,18 +58,21 @@ void Scheduler::stop() {
 #endif
 }
 
-ProcessPtr Scheduler::spawn(const std::string& name) {
+ProcessPtr Scheduler::spawn(const std::string& name, uint64_t memSize, std::optional<Program> program) {
     {
         std::lock_guard<std::mutex> lock(mtx);
         if (byName_.count(name)) return nullptr;
     }
 
     // generating thousands of instructions shouldn't stall the cores
-    auto process = std::make_shared<Process>(makeProcess(0, name, config_.minIns, config_.maxIns, config_.xCounter));
+    auto process = std::make_shared<Process>(
+        program ? makeUserProcess(0, name, memSize, std::move(*program))
+                : makeProcess(0, name, config_.minIns, config_.maxIns, config_.xCounter, memSize));
 
     std::lock_guard<std::mutex> lock(mtx);
     if (byName_.count(name)) return nullptr;
     process->id = nextId_++;
+    memory_.addProcess(process->id, name, memSize);
     byName_[name] = process;
     ready_.push_back(process);
     return process;
@@ -72,6 +85,13 @@ ProcessPtr Scheduler::find(const std::string& name) {
     return it->second;
 }
 
+ProcessPtr Scheduler::crashed(const std::string& name) {
+    std::lock_guard<std::mutex> lock(mtx);
+    auto it = byName_.find(name);
+    if (it == byName_.end() || !it->second->crashed) return nullptr;
+    return it->second;
+}
+
 std::string Scheduler::report() {
     struct Row {
         std::string name;
@@ -79,6 +99,7 @@ std::string Scheduler::report() {
         int core;
         uint64_t line;
         uint64_t totalLines;
+        bool crashed;
     };
     std::vector<Row> running, finished;
     int used = 0;
@@ -88,7 +109,7 @@ std::string Scheduler::report() {
     {
         std::lock_guard<std::mutex> lock(mtx);
         auto add = [](std::vector<Row>& rows, const Process& p, int core, uint64_t line) {
-            rows.push_back({p.name, p.createdAt, core, line, p.totalLines});
+            rows.push_back({p.name, p.createdAt, core, line, p.totalLines, p.crashed});
         };
 
         total = static_cast<int>(cores_.size());
@@ -97,10 +118,10 @@ std::string Scheduler::report() {
             ++used;
             add(running, *cores_[i].process, i, cores_[i].process->pc);
         }
-        // waiting for a core or asleep: still running as far as the user can tell
+        // waiting or sleeping processes still count as running
         for (const ProcessPtr& p : ready_) add(running, *p, -1, p->pc);
         for (const Sleeper& s : sleeping_) add(running, *s.process, -1, s.process->pc);
-        for (const ProcessPtr& p : finished_) add(finished, *p, -1, p->totalLines);
+        for (const ProcessPtr& p : finished_) add(finished, *p, -1, p->crashed ? p->pc : p->totalLines);
     }
 
     size_t width = 10;
@@ -123,8 +144,78 @@ std::string Scheduler::report() {
     out << "Running processes:\n";
     for (const Row& r : running) print(r, r.core < 0 ? "Core: -" : "Core: " + std::to_string(r.core));
     out << "\nFinished processes:\n";
-    for (const Row& r : finished) print(r, "Finished");
+    for (const Row& r : finished) print(r, r.crashed ? "Crashed" : "Finished");
     out << "--------------------------------------\n";
+    return out.str();
+}
+
+std::string Scheduler::processSmi() {
+    std::vector<std::pair<std::string, uint64_t>> rows;
+    int used = 0;
+    int total = 0;
+    uint64_t usedBytes = 0;
+    uint64_t totalBytes = 0;
+    {
+        std::lock_guard<std::mutex> lock(mtx);
+        auto add = [&](const Process& p) { rows.emplace_back(p.name, memory_.residentBytes(p.id)); };
+
+        total = static_cast<int>(cores_.size());
+        for (const Core& core : cores_) {
+            if (!core.process) continue;
+            ++used;
+            add(*core.process);
+        }
+        for (const ProcessPtr& p : ready_) add(*p);
+        for (const Sleeper& s : sleeping_) add(*s.process);
+        usedBytes = memory_.usedFrames() * memory_.frameBytes();
+        totalBytes = memory_.frameCount() * memory_.frameBytes();
+    }
+
+    size_t width = 10;
+    for (const auto& row : rows) width = std::max(width, row.first.size());
+
+    const std::string line(48, '-');
+    std::ostringstream out;
+    out << line << "\n";
+    out << "| PROCESS-SMI V01.00   Driver Version: 01.00   |\n";
+    out << line << "\n";
+    out << "CPU-Util: " << (total ? used * 100 / total : 0) << "%\n";
+    out << "Memory Usage: " << usedBytes << "B / " << totalBytes << "B\n";
+    out << "Memory Util: " << (totalBytes ? usedBytes * 100 / totalBytes : 0) << "%\n\n";
+    out << std::string(48, '=') << "\n";
+    out << "Running processes and memory usage:\n";
+    out << line << "\n";
+    for (const auto& [name, bytes] : rows) {
+        out << std::left << std::setw(static_cast<int>(width) + 3) << name << bytes << "B\n";
+    }
+    out << line << "\n";
+    return out.str();
+}
+
+std::string Scheduler::vmstat() {
+    uint64_t total, used, idle, active, pagedIn, pagedOut;
+    {
+        std::lock_guard<std::mutex> lock(mtx);
+        total = memory_.frameCount() * memory_.frameBytes();
+        used = memory_.usedFrames() * memory_.frameBytes();
+        idle = idleTicks_;
+        active = activeTicks_;
+        pagedIn = memory_.pagesIn();
+        pagedOut = memory_.pagesOut();
+    }
+
+    std::ostringstream out;
+    auto row = [&](uint64_t value, const char* suffix, const char* label) {
+        out << std::right << std::setw(14) << (std::to_string(value) + suffix) << "  " << label << "\n";
+    };
+    row(total, " B", "total memory");
+    row(used, " B", "used memory");
+    row(total - used, " B", "free memory");
+    row(idle, "", "idle cpu ticks");
+    row(active, "", "active cpu ticks");
+    row(idle + active, "", "total cpu ticks");
+    row(pagedIn, "", "pages paged in");
+    row(pagedOut, "", "pages paged out");
     return out.str();
 }
 
@@ -155,7 +246,9 @@ void Scheduler::clockLoop() {
         ProcessPtr batch;
         if (generating_ && tick_ % config::CORE_TICKS_PER_SCHEDULER_TICK == 0 && ++sinceBatch_ >= config_.batchProcessFreq) {
             sinceBatch_ = 0;
-            batch = std::make_shared<Process>(makeProcess(0, "", config_.minIns, config_.maxIns, config_.xCounter));
+            uint64_t memSize = rollMemSize(config_.minMemPerProc, config_.maxMemPerProc);
+            batch = std::make_shared<Process>(
+                makeProcess(0, "", config_.minIns, config_.maxIns, config_.xCounter, memSize));
         }
 
         {
@@ -169,6 +262,7 @@ void Scheduler::clockLoop() {
                     batch->name = (batchNo_ < 10 ? "p0" : "p") + std::to_string(batchNo_);
                 } while (byName_.count(batch->name));
                 batch->id = nextId_++;
+                memory_.addProcess(batch->id, batch->name, batch->memSize);
                 byName_[batch->name] = batch;
                 ready_.push_back(batch);
             }
@@ -185,6 +279,17 @@ void Scheduler::clockLoop() {
         sync_->arrive_and_wait();
         if (quitting_) return;
         sync_->arrive_and_wait();
+
+        // grab the store under the lock, but write the file outside it; once per
+        // scheduler tick is plenty, since the file can get to megabytes
+        std::string store;
+        bool storeChanged = false;
+        {
+            std::lock_guard<std::mutex> lock(mtx);
+            storeChanged = tick_ % config::CORE_TICKS_PER_SCHEDULER_TICK == 0 && memory_.takeDirty();
+            if (storeChanged) store = memory_.backingStoreText();
+        }
+        if (storeChanged) std::ofstream(BACKING_STORE_FILE, std::ios::trunc) << store;
 
         // sleep to a fixed deadline so the tick's own work doesn't stretch it;
         // after a long stall, start over instead of rushing to catch up
@@ -204,26 +309,37 @@ void Scheduler::coreLoop(int index) {
     }
 }
 
+// finished or crashed: give its memory back and free the core
+void Scheduler::retire(Core& core) {
+    memory_.removeProcess(core.process->id);
+    finished_.push_back(core.process);
+    core.process = nullptr;
+}
+
 void Scheduler::runCore(int index) {
     std::lock_guard<std::mutex> lock(mtx);
     Core& core = cores_[index];
-    if (!core.process) return;
+    if (!core.process) {
+        ++idleTicks_;
+        return;
+    }
 
     Process& p = *core.process;
     ++core.ticksUsed;
+    ++activeTicks_;
 
     if (p.delayLeft > 0) {
         --p.delayLeft;
     } else {
-        uint8_t sleepTicks = step(p, index);
-        p.delayLeft = config_.delaysPerExec;
+        // a page fault uses the tick but isn't an executed instruction, so no delay after it
+        StepResult result = step(p, index, memory_);
+        if (result.status == StepStatus::Ran) p.delayLeft = config_.delaysPerExec;
 
         if (p.finished()) {
-            finished_.push_back(core.process);
-            core.process = nullptr;
-        } else if (sleepTicks > 0) {
+            retire(core);
+        } else if (result.sleepTicks > 0) {
             // the SLEEP itself used this tick; stay off the CPU for the next sleepTicks
-            sleeping_.push_back({tick_ + sleepTicks + 1, core.process});
+            sleeping_.push_back({tick_ + result.sleepTicks + 1, core.process});
             core.process = nullptr;
         }
     }

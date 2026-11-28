@@ -10,6 +10,7 @@
 #include <thread>
 #include <vector>
 
+#include "core/MemoryManager.h"
 #include "core/Process.h"
 #include "core/SystemConfig.h"
 
@@ -24,16 +25,20 @@ public:
     void start(const SystemConfig& config);
     void stop();
 
-    // nullptr if the name is taken
-    ProcessPtr spawn(const std::string& name);
-    // nullptr if there's no such process or it already finished
+    // nullptr if the name is taken; with no program it gets random instructions
+    ProcessPtr spawn(const std::string& name, uint64_t memSize, std::optional<Program> program = {});
+    // nullptr if there's no such process or it already finished or crashed
     ProcessPtr find(const std::string& name);
+    // the process if it shut down on a memory access violation, else nullptr
+    ProcessPtr crashed(const std::string& name);
 
     // false if batches were already on / already off
     bool startBatches();
     bool stopBatches();
 
     std::string report();
+    std::string processSmi();
+    std::string vmstat();
 
     // guards everything below, and any Process reachable from it
     std::mutex mtx;
@@ -54,6 +59,7 @@ private:
     void clockLoop();
     void coreLoop(int index);
     void runCore(int index);
+    void retire(Core& core);
 
     SystemConfig config_;
     uint64_t tick_ = 0;
@@ -63,6 +69,9 @@ private:
     std::vector<Sleeper> sleeping_;
     std::vector<ProcessPtr> finished_;
     std::map<std::string, ProcessPtr> byName_;
+    MemoryManager memory_;
+    uint64_t activeTicks_ = 0;
+    uint64_t idleTicks_ = 0;
 
     // clock thread only
     int batchNo_ = 0;
